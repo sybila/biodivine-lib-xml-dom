@@ -1,38 +1,53 @@
 name: pr-review
 
-# PR-Agent (https://docs.pr-agent.ai) reviews pull requests whenever one is opened or marked
-# ready for review, and answers the `/review`, `/describe`, `/improve` and `/ask` commands that
-# are posted as pull request comments.
+# PR-Agent (https://docs.pr-agent.ai) answers the `/review`, `/describe`, `/improve` and `/ask`
+# commands that are posted as pull request comments. Nothing runs automatically when a pull
+# request is opened; a maintainer asks for each tool explicitly.
 #
-# The model is served by OpenRouter, so the same workflow can reach any of the models it hosts.
-# The model and the key are per-repository settings:
+# Three model providers are configured. A model name always starts with the prefix of the
+# provider that serves it:
 #
-#   repository variable  PR_REVIEW_MODEL       OpenRouter model slug, e.g. anthropic/claude-sonnet-5
-#                                              (or one of the routers, e.g. openrouter/auto)
+#   prefix          provider                                   key (repository secret)
+#   openrouter/     OpenRouter (any model it hosts)            OPENROUTER_API_KEY
+#   openai/         Sybila (OpenAI-compatible endpoint)        SYBILA_API_KEY
+#   litellm_proxy/  e-INFRA CZ (LiteLLM proxy endpoint)        EINFRA_API_KEY
+#
+# The prefixes are fixed provider names understood by PR-Agent, so the two self-hosted endpoints
+# cannot be given names of their own. A key only needs to be set for the providers that are used.
+#
+# The default model and its context window are per-repository settings:
+#
+#   repository variable  PR_REVIEW_MODEL       prefixed model name, e.g.
+#                                              openrouter/anthropic/claude-sonnet-5
 #   repository variable  PR_REVIEW_MAX_TOKENS  optional context window in tokens (default: 32000)
-#   repository secret    OPENROUTER_API_KEY    OpenRouter API key
 #
-# `pull_request_target` (rather than `pull_request`) is used so that pull requests coming from
-# forks can read these credentials. PR-Agent fetches the diff through the GitHub API and never
-# checks out or executes the pull request code, so no untrusted code runs with these values.
-# For the same reason, do not add a checkout or build step for the pull request head to this job.
+# A single command can use another model by naming it after the command, for example
+# `/review --config.model=litellm_proxy/<model>`. Comments cannot change the endpoints or the
+# keys, so a command can only reach the providers configured here.
+#
+# The workflow is triggered by `issue_comment`, which runs the workflow from the default branch
+# with access to these credentials, also for pull requests coming from forks. This is safe because
+# PR-Agent fetches the diff through the GitHub API and never checks out or executes the pull
+# request code. For the same reason, do not add a checkout or build step for the pull request head
+# to this job. Because anyone can comment on a public pull request, the job only runs for comments
+# by the repository owner, organization members and collaborators, so that outside users cannot
+# spend the model credits.
 
 on:
-  pull_request_target:
-    types: [opened, reopened, ready_for_review]
   issue_comment:
-    types: [created, edited]
-
-concurrency:
-  group: pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
+    types: [created]
 
 jobs:
   review:
-    # Ignore bot activity and comments that are not attached to a pull request.
+    # Only run for PR-Agent commands posted on a pull request by a trusted, non-bot author.
     if: >-
+      github.event.issue.pull_request &&
       github.event.sender.type != 'Bot' &&
-      (github.event_name == 'pull_request_target' || github.event.issue.pull_request)
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+      (startsWith(github.event.comment.body, '/review') ||
+       startsWith(github.event.comment.body, '/describe') ||
+       startsWith(github.event.comment.body, '/improve') ||
+       startsWith(github.event.comment.body, '/ask'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -41,38 +56,55 @@ jobs:
       pull-requests: write
     steps:
       - name: Verify the model configuration
+        # Checks the default model only; a model chosen in a comment is checked by PR-Agent.
         env:
           MODEL: ${{ vars.PR_REVIEW_MODEL }}
-          API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          SYBILA_API_KEY: ${{ secrets.SYBILA_API_KEY }}
+          EINFRA_API_KEY: ${{ secrets.EINFRA_API_KEY }}
         run: |
-          missing=""
-          [ -n "$MODEL" ]   || missing="$missing PR_REVIEW_MODEL (repository variable)"
-          [ -n "$API_KEY" ] || missing="$missing OPENROUTER_API_KEY (repository secret)"
-          if [ -n "$missing" ]; then
-            echo "::error::PR-Agent is not configured; missing:$missing"
+          if [ -z "$MODEL" ]; then
+            echo "::error::PR-Agent is not configured; missing PR_REVIEW_MODEL (repository variable)"
+            exit 1
+          fi
+          case "$MODEL" in
+            openrouter/*)    key_name=OPENROUTER_API_KEY ;;
+            openai/*)        key_name=SYBILA_API_KEY ;;
+            litellm_proxy/*) key_name=EINFRA_API_KEY ;;
+            *)
+              echo "::error::PR_REVIEW_MODEL must start with openrouter/, openai/ or litellm_proxy/ (got: $MODEL)"
+              exit 1
+              ;;
+          esac
+          if [ -z "$(printenv "$key_name")" ]; then
+            echo "::error::PR-Agent is not configured; missing $key_name (repository secret) for $MODEL"
             exit 1
           fi
 
       - name: Run PR-Agent
         # Pinned to a released image; see the PR-Agent documentation for digests and newer
         # versions (https://docs.pr-agent.ai/installation/github/#using-a-specific-release).
-        uses: docker://pragent/pr-agent:0.47.0-github_action
+        uses: docker://pragent/pr-agent:0.51.0-github_action
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # The `openrouter/` prefix routes the request through OpenRouter, so keep it on the
-          # model slug. A prefixed slug is not in PR-Agent's known-model table, so it needs an
-          # explicit token limit (PR_REVIEW_MAX_TOKENS).
-          config.model: "openrouter/${{ vars.PR_REVIEW_MODEL }}"
-          # Override PR-Agent's built-in fallback (`gpt-5.6-terra` on OpenAI) with no fallback.
+          config.model: ${{ vars.PR_REVIEW_MODEL }}
+          # Disable PR-Agent's built-in fallback model, which would call OpenAI itself.
           config.fallback_models: '[]'
+          # A prefixed model name is usually not in PR-Agent's known-model table, so it needs an
+          # explicit token limit.
           config.custom_model_max_tokens: ${{ vars.PR_REVIEW_MAX_TOKENS || '32000' }}
           config.max_model_tokens: ${{ vars.PR_REVIEW_MAX_TOKENS || '32000' }}
+          # `openrouter/` models.
           OPENROUTER.KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          # Run the tools automatically when a pull request is opened. Add "synchronize" to
-          # `pr_actions` (and to the `pull_request_target` types above) to also review new pushes.
-          github_action_config.auto_review: "true"
-          github_action_config.auto_describe: "true"
-          github_action_config.auto_improve: "true"
-          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review"]'
-          # Fail the job (instead of finishing green) when a tool reports an error.
-          github_action_config.fail_on_tool_errors: "true"
+          # `openai/` models: the Sybila endpoint takes the place of the OpenAI API.
+          OPENAI.API_BASE: https://ai.infra.sybila.fi.muni.cz/api-15000/
+          OPENAI.KEY: ${{ secrets.SYBILA_API_KEY }}
+          # `litellm_proxy/` models: the e-INFRA CZ endpoint is a LiteLLM proxy.
+          LITELLM_PROXY_API_BASE: https://llm.ai.e-infra.cz/
+          LITELLM_PROXY_API_KEY: ${{ secrets.EINFRA_API_KEY }}
+          # Never run the tools on pull request events; only answer explicit commands.
+          github_action_config.auto_review: "false"
+          github_action_config.auto_describe: "false"
+          github_action_config.auto_improve: "false"
+          # Fail the job (instead of finishing green) when a command reports an error.
+          github_action_config.fail_on_command_errors: "true"

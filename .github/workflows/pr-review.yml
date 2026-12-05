@@ -1,59 +1,15 @@
 name: pr-review
 
-# PR-Agent (https://docs.pr-agent.ai) answers the `/review`, `/describe`, `/improve` and `/ask`
-# commands that are posted as pull request comments. Nothing runs automatically when a pull
-# request is opened; a maintainer asks for each tool explicitly.
-#
-# Three model providers are configured. A model name always starts with the prefix of the
-# provider that serves it:
-#
-#   prefix          provider                                   key (repository secret)
-#   openrouter/     OpenRouter (any model it hosts)            OPENROUTER_API_KEY
-#   openai/         Sybila (OpenAI-compatible endpoint)        SYBILA_API_KEY
-#   litellm_proxy/  e-INFRA CZ (LiteLLM proxy endpoint)        EINFRA_API_KEY
-#
-# The prefixes are fixed provider names understood by PR-Agent, so the two self-hosted endpoints
-# cannot be given names of their own. A key only needs to be set for the providers that are used.
-#
-# The default model and its context window are per-repository settings:
+# Answers the PR-Agent `/review`, `/describe`, `/improve` and `/ask` commands posted as pull
+# request comments, using the shared workflow from sybila/github-workflows. That workflow
+# documents the providers, how to choose a model or a context length in a comment, and which
+# comments it answers.
 #
 #   repository variable  PR_REVIEW_MODEL       prefixed model name, e.g.
 #                                              openrouter/anthropic/claude-sonnet-5
 #   repository variable  PR_REVIEW_MAX_TOKENS  optional context window in tokens (default: 32000)
-#
-# A single command can use another model by naming it after the command. Comments cannot change
-# the endpoints or the keys, so a command can only reach the providers configured here. The model
-# name after the prefix is whatever the provider calls the model:
-#
-#   /review                                                  default model (PR_REVIEW_MODEL)
-#   /review --config.model=openrouter/google/gemini-4-argon  OpenRouter, using its model slug
-#   /review --config.model=openai/<model>                    Sybila, using a model it serves
-#   /review --config.model=litellm_proxy/thinker             e-INFRA CZ, using a model alias
-#   /describe --config.model=openrouter/openrouter/auto      the same works for other commands
-#
-# Context length: the size of the diff sent to the model is limited by two settings, and the
-# smaller limit wins:
-#
-#   config.custom_model_max_tokens  the model's context window; used for models that PR-Agent
-#                                   does not know (which includes most prefixed model names)
-#   config.max_model_tokens         a cap applied to every model
-#
-# This workflow sets both to PR_REVIEW_MAX_TOKENS, so a larger window for one command has to
-# raise both. For example, to review a large pull request with a model that accepts 1M tokens:
-#
-#   /review --config.model=openrouter/google/gemini-4-argon --config.custom_model_max_tokens=1000000 --config.max_model_tokens=1000000
-#
-# A diff that does not fit is compressed (deleted code and some files are left out), so a larger
-# window mainly helps large pull requests. Do not set it above what the model actually
-# accepts, or the provider rejects the request; a larger window also costs more per request.
-#
-# The workflow is triggered by `issue_comment`, which runs the workflow from the default branch
-# with access to these credentials, also for pull requests coming from forks. This is safe because
-# PR-Agent fetches the diff through the GitHub API and never checks out or executes the pull
-# request code. For the same reason, do not add a checkout or build step for the pull request head
-# to this job. Because anyone can comment on a public pull request, the job only runs for comments
-# by the repository owner, organization members and collaborators, so that outside users cannot
-# spend the model credits.
+#   repository secrets   OPENROUTER_API_KEY, SYBILA_API_KEY, EINFRA_API_KEY
+#                        (only the keys of the providers that are used)
 
 on:
   issue_comment:
@@ -61,75 +17,16 @@ on:
 
 jobs:
   review:
-    # Only run for PR-Agent commands posted on a pull request by a trusted, non-bot author.
-    if: >-
-      github.event.issue.pull_request &&
-      github.event.sender.type != 'Bot' &&
-      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-      (startsWith(github.event.comment.body, '/review') ||
-       startsWith(github.event.comment.body, '/describe') ||
-       startsWith(github.event.comment.body, '/improve') ||
-       startsWith(github.event.comment.body, '/ask'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    uses: sybila/github-workflows/.github/workflows/pr-review.yml@main
+    # A called workflow cannot have more permissions than the job that calls it.
     permissions:
       contents: read
       issues: write
       pull-requests: write
-    steps:
-      - name: Verify the model configuration
-        # Checks the default model only; a model chosen in a comment is checked by PR-Agent.
-        env:
-          MODEL: ${{ vars.PR_REVIEW_MODEL }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          SYBILA_API_KEY: ${{ secrets.SYBILA_API_KEY }}
-          EINFRA_API_KEY: ${{ secrets.EINFRA_API_KEY }}
-        run: |
-          if [ -z "$MODEL" ]; then
-            echo "::error::PR-Agent is not configured; missing PR_REVIEW_MODEL (repository variable)"
-            exit 1
-          fi
-          case "$MODEL" in
-            openrouter/*)    key_name=OPENROUTER_API_KEY ;;
-            openai/*)        key_name=SYBILA_API_KEY ;;
-            litellm_proxy/*) key_name=EINFRA_API_KEY ;;
-            *)
-              echo "::error::PR_REVIEW_MODEL must start with openrouter/, openai/ or litellm_proxy/ (got: $MODEL)"
-              exit 1
-              ;;
-          esac
-          if [ -z "$(printenv "$key_name")" ]; then
-            echo "::error::PR-Agent is not configured; missing $key_name (repository secret) for $MODEL"
-            exit 1
-          fi
-
-      - name: Run PR-Agent
-        # Pinned to a released image; see the PR-Agent documentation for digests and newer
-        # versions (https://docs.pr-agent.ai/installation/github/#using-a-specific-release).
-        uses: docker://pragent/pr-agent:0.51.0-github_action
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          config.model: ${{ vars.PR_REVIEW_MODEL }}
-          # Disable PR-Agent's built-in fallback model, which would call OpenAI itself.
-          config.fallback_models: '[]'
-          # A prefixed model name is usually not in PR-Agent's known-model table, so it needs an
-          # explicit token limit.
-          config.custom_model_max_tokens: ${{ vars.PR_REVIEW_MAX_TOKENS || '32000' }}
-          config.max_model_tokens: ${{ vars.PR_REVIEW_MAX_TOKENS || '32000' }}
-          # `openrouter/` models.
-          OPENROUTER.KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          # `openai/` models: the Sybila endpoint takes the place of the OpenAI API.
-          OPENAI.API_BASE: https://ai.infra.sybila.fi.muni.cz/api-15000/
-          OPENAI.KEY: ${{ secrets.SYBILA_API_KEY }}
-          # `litellm_proxy/` models: the e-INFRA CZ endpoint is a LiteLLM proxy.
-          LITELLM_PROXY_API_BASE: https://llm.ai.e-infra.cz/
-          LITELLM_PROXY_API_KEY: ${{ secrets.EINFRA_API_KEY }}
-          # Never run the tools on pull request events; only answer explicit commands.
-          github_action_config.auto_review: "false"
-          github_action_config.auto_describe: "false"
-          github_action_config.auto_improve: "false"
-          # Post fixes in review findings as GitHub suggestions that can be committed from the
-          # pull request page (only when the fix matches the current file exactly).
-          pr_code_suggestions.committable_code_suggestions: "true"
-          # Fail the job (instead of finishing green) when a command reports an error.
-          github_action_config.fail_on_command_errors: "true"
+    with:
+      model: ${{ vars.PR_REVIEW_MODEL }}
+      max-tokens: ${{ vars.PR_REVIEW_MAX_TOKENS }}
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      SYBILA_API_KEY: ${{ secrets.SYBILA_API_KEY }}
+      EINFRA_API_KEY: ${{ secrets.EINFRA_API_KEY }}

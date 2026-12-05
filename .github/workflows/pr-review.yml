@@ -21,9 +21,31 @@ name: pr-review
 #                                              openrouter/anthropic/claude-sonnet-5
 #   repository variable  PR_REVIEW_MAX_TOKENS  optional context window in tokens (default: 32000)
 #
-# A single command can use another model by naming it after the command, for example
-# `/review --config.model=litellm_proxy/<model>`. Comments cannot change the endpoints or the
-# keys, so a command can only reach the providers configured here.
+# A single command can use another model by naming it after the command. Comments cannot change
+# the endpoints or the keys, so a command can only reach the providers configured here. The model
+# name after the prefix is whatever the provider calls the model:
+#
+#   /review                                                  default model (PR_REVIEW_MODEL)
+#   /review --config.model=openrouter/google/gemini-4-argon  OpenRouter, using its model slug
+#   /review --config.model=openai/<model>                    Sybila, using a model it serves
+#   /review --config.model=litellm_proxy/thinker             e-INFRA CZ, using a model alias
+#   /describe --config.model=openrouter/openrouter/auto      the same works for other commands
+#
+# Context length: the size of the diff sent to the model is limited by two settings, and the
+# smaller limit wins:
+#
+#   config.custom_model_max_tokens  the model's context window; used for models that PR-Agent
+#                                   does not know (which includes most prefixed model names)
+#   config.max_model_tokens         a cap applied to every model
+#
+# This workflow sets both to PR_REVIEW_MAX_TOKENS, so a larger window for one command has to
+# raise both. For example, to review a large pull request with a model that accepts 1M tokens:
+#
+#   /review --config.model=openrouter/google/gemini-4-argon --config.custom_model_max_tokens=1000000 --config.max_model_tokens=1000000
+#
+# A diff that does not fit is compressed (deleted code and some files are left out), so a larger
+# window mainly helps large pull requests. Do not set it above what the model actually
+# accepts, or the provider rejects the request; a larger window also costs more per request.
 #
 # The workflow is triggered by `issue_comment`, which runs the workflow from the default branch
 # with access to these credentials, also for pull requests coming from forks. This is safe because
@@ -106,5 +128,8 @@ jobs:
           github_action_config.auto_review: "false"
           github_action_config.auto_describe: "false"
           github_action_config.auto_improve: "false"
+          # Post fixes in review findings as GitHub suggestions that can be committed from the
+          # pull request page (only when the fix matches the current file exactly).
+          pr_code_suggestions.committable_code_suggestions: "true"
           # Fail the job (instead of finishing green) when a command reports an error.
           github_action_config.fail_on_command_errors: "true"

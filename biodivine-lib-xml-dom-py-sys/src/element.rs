@@ -37,7 +37,7 @@ impl PyElement {
     /// The Rust element this handle wraps.
     ///
     /// This is the bridge the `_sys` crates of the other Biodivine libraries use: their Rust APIs
-    /// take and return an `Element`, so a wrapper crate that stores one in a Python class of its
+    /// take and return an [`Element`], so a wrapper crate that stores one in a Python class of its
     /// own has to be able to read it back. It is Rust API only -- Python sees the class, never this
     /// method.
     pub fn rust_element(&self) -> &Element {

@@ -38,7 +38,7 @@ members = ["biodivine-lib-xml-dom-py-sys"]
 # Single source of truth for the release numbers: both crates inherit these, and the Python module
 # `biodivine.xml_dom` reports the same number as its `__version__`.
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 # `cargo +1.95.0 test --workspace` is part of `make verify`, and the CI workflow's
 # `min-rust-version` matches this value. Clippy reads it as its `msrv` as well, so a lint
 # suggestion never recommends an API this version does not have; there is deliberately no

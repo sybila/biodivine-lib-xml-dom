@@ -332,6 +332,15 @@ impl PyElement {
         self.inner.child_element_at(index).map(PyElement::from)
     }
 
+    /// The element descendants of this element in document order.
+    pub fn descendant_elements(&self) -> Vec<PyElement> {
+        self.inner
+            .descendant_elements()
+            .into_iter()
+            .map(PyElement::from)
+            .collect()
+    }
+
     /// The text and CDATA content of this element's subtree, concatenated in document order.
     pub fn text_content(&self) -> String {
         self.inner.text_content()

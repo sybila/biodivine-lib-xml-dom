@@ -77,6 +77,22 @@ impl Element {
         self.qualified_name().namespace().cloned()
     }
 
+    /// Whether the expanded name of this element is `local_name` in the namespace `namespace_uri`
+    /// (`None` for an element in no namespace).
+    ///
+    /// Two elements are the same kind of element when their expanded names are equal, whatever
+    /// prefix each one is written with (Namespaces 1.0 §5), so the comparison ignores the prefix.
+    /// This is the check a reader of a namespaced vocabulary needs: comparing the local name alone
+    /// would also accept an element of the same name from an unrelated vocabulary.
+    pub fn has_name(&self, local_name: &str, namespace_uri: Option<&str>) -> bool {
+        let id = self.0.id;
+        self.0.document.read_arena("Element::has_name", |arena| {
+            let name = &arena.element(id).name;
+            name.local_name_str() == local_name
+                && name.namespace().map(Namespace::uri) == namespace_uri
+        })
+    }
+
     /// Changes the name of this element.
     ///
     /// As everywhere else, no namespace declaration is added or removed: the new name simply
@@ -128,6 +144,31 @@ impl Element {
     /// Whether this element has an attribute with the given expanded name.
     pub fn has_attribute(&self, name: &QualifiedName) -> bool {
         self.attribute(name).is_some()
+    }
+
+    /// The attributes of this element whose local name is `local_name`, in any namespace (or in
+    /// none).
+    ///
+    /// The pairs come in the order of [`Element::attributes`]: the attribute in no namespace (there
+    /// is at most one) first, then the namespaced ones by namespace URI. Only the matching entries
+    /// are copied, so this is the cheap way to look up an attribute that a vocabulary allows to be
+    /// written both unprefixed and with a prefix.
+    pub fn attributes_with_local_name(
+        &self,
+        local_name: &str,
+    ) -> Vec<(QualifiedName, Text)> {
+        let id = self.0.id;
+        self.0
+            .document
+            .read_arena("Element::attributes_with_local_name", |arena| {
+                arena
+                    .element(id)
+                    .attributes
+                    .iter()
+                    .filter(|(name, _value)| name.local_name_str() == local_name)
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            })
     }
 
     /// Sets an attribute, replacing any previous attribute with the same expanded name.
@@ -413,6 +454,42 @@ impl Element {
     /// ```
     pub fn resolve_attribute_name(&self, name: &str) -> XmlResult<QualifiedName> {
         QualifiedName::resolve_with_element(self, name, false)
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Content
+    // -------------------------------------------------------------------------------------
+
+    /// Replaces all children of this element with a single text node holding `text`, or with no
+    /// child at all if `text` is empty.
+    ///
+    /// The removed children are detached, not destroyed, so existing handles to them stay usable
+    /// (see [`Node::detach`]). [`Node::text_content`] reads the value back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`XmlError::InvalidText`] if `text` contains characters that are not legal in XML
+    /// (see [`Document::create_text`]). The text is checked before any child is removed, so the
+    /// element is unchanged on error.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the document already holds [`MAX_NODES`](crate::MAX_NODES) nodes and a collection
+    /// cannot free a slot.
+    pub fn set_text_content(&self, text: impl AsRef<str>) -> XmlResult<()> {
+        let text = text.as_ref();
+        let replacement = if text.is_empty() {
+            None
+        } else {
+            Some(self.document().create_text(text)?)
+        };
+        for child in self.children() {
+            child.detach();
+        }
+        if let Some(replacement) = replacement {
+            self.append_child(replacement);
+        }
+        Ok(())
     }
 
     // -------------------------------------------------------------------------------------

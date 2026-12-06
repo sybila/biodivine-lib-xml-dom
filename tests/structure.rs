@@ -625,3 +625,101 @@ fn names(element: &Element) -> Vec<String> {
         .map(|child| child.local_name().to_string())
         .collect()
 }
+
+#[test]
+fn element_navigation_skips_the_other_node_kinds() {
+    let document = Document::parse_string(
+        "<root>text<a><a1/>inner<a2/></a><!--comment--><b/><?pi data?><![CDATA[x]]><c/></root>",
+    )
+    .unwrap();
+    let root = document.root().unwrap();
+
+    let names = |elements: Vec<biodivine_lib_xml_dom::Element>| {
+        elements
+            .iter()
+            .map(|it| it.local_name().as_str().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(root.child_elements()), ["a", "b", "c"]);
+    assert_eq!(root.child_element_count(), 3);
+    assert_eq!(
+        (0..4)
+            .map(|index| root
+                .child_element_at(index)
+                .map(|it| it.local_name().as_str().to_string()))
+            .collect::<Vec<_>>(),
+        [
+            Some("a".to_string()),
+            Some("b".to_string()),
+            Some("c".to_string()),
+            None
+        ]
+    );
+    assert_eq!(
+        names(root.descendant_elements()),
+        ["a", "a1", "a2", "b", "c"]
+    );
+    assert_eq!(
+        root.descendant_elements().len(),
+        root.descendants()
+            .iter()
+            .filter(|it| it.as_element().is_some())
+            .count()
+    );
+
+    let text = root.first_child().unwrap();
+    assert_eq!(text.child_element_count(), 0);
+    assert!(text.child_element_at(0).is_none());
+    assert!(text.descendant_elements().is_empty());
+}
+
+#[test]
+fn parent_element_is_the_parent_as_an_element() {
+    let document = Document::parse_string("<root>text<child/></root>").unwrap();
+    let root = document.root().unwrap();
+    let text = root.first_child().unwrap();
+    let child = root.child_elements()[0].clone();
+
+    assert!(text.parent_element().unwrap().ptr_eq(&root));
+    assert!(child.parent_element().unwrap().ptr_eq(&root));
+    assert!(root.parent_element().is_none(), "the root has no parent");
+
+    child.detach();
+    assert!(
+        child.parent_element().is_none(),
+        "a detached node has no parent"
+    );
+}
+
+#[test]
+fn text_content_concatenates_the_character_data_of_the_subtree() {
+    let document = Document::parse_string(
+        "<root>a<x>b<y>c</y></x><!--no--><?pi no?><![CDATA[<d>]]>e</root>",
+    )
+    .unwrap();
+    let root = document.root().unwrap();
+    assert_eq!(root.text_content(), "abc<d>e");
+
+    let children = root.children();
+    assert_eq!(
+        children[0].text_content(),
+        "a",
+        "a text node is its own content"
+    );
+    assert_eq!(
+        children[2].text_content(),
+        "",
+        "a comment is not character data"
+    );
+    assert_eq!(
+        children[3].text_content(),
+        "",
+        "a processing instruction is not character data"
+    );
+    assert_eq!(
+        children[4].text_content(),
+        "<d>",
+        "a CDATA section is character data"
+    );
+    assert_eq!(element(&document, "empty").text_content(), "");
+}

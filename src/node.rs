@@ -16,6 +16,7 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
+use crate::arena::Arena;
 use crate::cancellation::CancellationCheck;
 use crate::document::Document;
 use crate::element::Element;
@@ -233,6 +234,21 @@ impl Node {
             .read_one("Node::parent", |arena| arena.parent(self.id))
     }
 
+    /// The parent of this node as an [`Element`], or `None` if it is detached or is the document
+    /// root.
+    ///
+    /// Only elements have children, so this is [`Node::parent`] without the conversion through
+    /// [`Node::as_element`] that a caller would otherwise write after every call.
+    pub fn parent_element(&self) -> Option<Element> {
+        self.document
+            .read_one("Node::parent_element", |arena| {
+                arena
+                    .parent(self.id)
+                    .filter(|&parent| arena.is_element(parent))
+            })
+            .map(Element::new_unchecked)
+    }
+
     /// Whether this node is reachable from the document root.
     pub fn is_attached(&self) -> bool {
         self.document
@@ -259,10 +275,52 @@ impl Node {
 
     /// The element children of this node in document order.
     pub fn child_elements(&self) -> Vec<Element> {
-        self.children()
+        self.document
+            .read_many("Node::child_elements", |arena| {
+                arena
+                    .children(self.id)
+                    .iter()
+                    .copied()
+                    .filter(|&child| arena.is_element(child))
+                    .collect()
+            })
             .into_iter()
-            .filter_map(|node| node.as_element())
+            .map(Element::new_unchecked)
             .collect()
+    }
+
+    /// The number of element children of this node (zero for non-elements).
+    ///
+    /// Equal to `child_elements().len()`, but counted inside the document without creating a
+    /// handle per child.
+    pub fn child_element_count(&self) -> usize {
+        self.document
+            .read_arena("Node::child_element_count", |arena| {
+                arena
+                    .children(self.id)
+                    .iter()
+                    .filter(|&&child| arena.is_element(child))
+                    .count()
+            })
+    }
+
+    /// The element child at position `index` among the element children of this node, or `None`
+    /// if there are not that many.
+    ///
+    /// The position ignores the text, comment, CDATA and processing instruction children, so it is
+    /// the index into [`Node::child_elements`], not into [`Node::children`]. Only the returned
+    /// child gets a handle.
+    pub fn child_element_at(&self, index: usize) -> Option<Element> {
+        self.document
+            .read_one("Node::child_element_at", |arena| {
+                arena
+                    .children(self.id)
+                    .iter()
+                    .copied()
+                    .filter(|&child| arena.is_element(child))
+                    .nth(index)
+            })
+            .map(Element::new_unchecked)
     }
 
     /// The first child of this node, if any.
@@ -323,20 +381,45 @@ impl Node {
     /// The traversal is iterative, so it cannot overflow the stack, and it is bounded by the
     /// number of slots in the document.
     pub fn descendants(&self) -> Vec<Node> {
-        self.document.read_many("Node::descendants", |arena| {
-            let mut result = Vec::new();
-            let mut stack: Vec<NodeId> =
-                arena.children(self.id).iter().rev().copied().collect();
-            while let Some(current) = stack.pop() {
-                result.push(current);
-                for &child in arena.children(current).iter().rev() {
-                    stack.push(child);
-                }
-                if result.len() > arena.live() {
-                    // Cannot happen for an acyclic tree; the bound keeps a hypothetical
-                    // inconsistency from turning into an infinite loop.
-                    break;
-                }
+        self.document
+            .read_many("Node::descendants", |arena| descendant_ids(arena, self.id))
+    }
+
+    /// The element descendants of this node in pre-order (depth first, document order).
+    ///
+    /// Equal to [`Node::descendants`] filtered by [`Node::as_element`], but the filter runs inside
+    /// the document, so no handle is created for the text and other non-element nodes.
+    pub fn descendant_elements(&self) -> Vec<Element> {
+        self.document
+            .read_many("Node::descendant_elements", |arena| {
+                let mut result = descendant_ids(arena, self.id);
+                result.retain(|&id| arena.is_element(id));
+                result
+            })
+            .into_iter()
+            .map(Element::new_unchecked)
+            .collect()
+    }
+
+    /// The character data of this node and its descendants, concatenated in document order.
+    ///
+    /// For a text or CDATA node, this is its own content. For an element, it is the content of
+    /// every text and CDATA node in its subtree, which is the character data an XML processor
+    /// reports for the element (a CDATA section is character data written without escaping).
+    /// Comments and processing instructions are not character data and contribute nothing, so
+    /// their own result is the empty string.
+    pub fn text_content(&self) -> String {
+        use crate::arena::NodeData;
+        self.document.read_arena("Node::text_content", |arena| {
+            let mut result = String::new();
+            let mut push = |id: NodeId| match arena.data(id) {
+                NodeData::Text(text) => result.push_str(text.as_str()),
+                NodeData::CData(cdata) => result.push_str(cdata.as_str()),
+                _ => {}
+            };
+            push(self.id);
+            for id in descendant_ids(arena, self.id) {
+                push(id);
             }
             result
         })
@@ -668,6 +751,27 @@ impl Node {
             arena.insert_snapshot(snapshot, &mut check)
         })
     }
+}
+
+/// The descendants of `root` in pre-order (depth first, document order), without `root` itself.
+///
+/// The traversal is iterative, so it cannot overflow the stack, and it is bounded by the number of
+/// live nodes, so even a hypothetical inconsistency cannot turn it into an infinite loop.
+fn descendant_ids(arena: &Arena, root: NodeId) -> Vec<NodeId> {
+    let mut result = Vec::new();
+    let mut stack: Vec<NodeId> = arena.children(root).iter().rev().copied().collect();
+    while let Some(current) = stack.pop() {
+        result.push(current);
+        for &child in arena.children(current).iter().rev() {
+            stack.push(child);
+        }
+        if result.len() > arena.live() {
+            // Cannot happen for an acyclic tree; the bound keeps a hypothetical inconsistency
+            // from turning into an infinite loop.
+            break;
+        }
+    }
+    result
 }
 
 impl fmt::Debug for Node {

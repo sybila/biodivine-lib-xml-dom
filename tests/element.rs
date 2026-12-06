@@ -349,3 +349,89 @@ fn namespaced_documents_round_trip_through_the_parser() {
         "v"
     );
 }
+
+#[test]
+fn attributes_with_local_name_match_in_every_namespace_in_map_order() {
+    let document = Document::new();
+    let element = element(&document, "root");
+
+    let plain = QualifiedName::without_namespace("attr").unwrap();
+    let later = name("http://z.example.com", "z", "attr");
+    let earlier = name("http://a.example.com", "a", "attr");
+    element.set_attribute(later.clone(), "z");
+    element.set_attribute(earlier.clone(), "a");
+    element.set_attribute(plain.clone(), "plain");
+    element.set_attribute(QualifiedName::without_namespace("other").unwrap(), "x");
+
+    let found: Vec<(QualifiedName, String)> = element
+        .attributes_with_local_name("attr")
+        .into_iter()
+        .map(|(name, value)| (name, value.as_str().to_string()))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            (plain, "plain".to_string()),
+            (earlier, "a".to_string()),
+            (later, "z".to_string()),
+        ],
+        "the attribute in no namespace comes first, then the namespaced ones by URI"
+    );
+    assert!(element.attributes_with_local_name("missing").is_empty());
+    // Not a valid XML name, so no attribute can have it.
+    assert!(element.attributes_with_local_name("a b").is_empty());
+}
+
+#[test]
+fn has_name_compares_the_expanded_name_and_ignores_the_prefix() {
+    let document = Document::new();
+    let one = document.create_element(name("http://example.com", "one", "item"));
+    let two = document.create_element(name("http://example.com", "two", "item"));
+    let plain = element(&document, "item");
+
+    for element in [&one, &two] {
+        assert!(element.has_name("item", Some("http://example.com")));
+        assert!(!element.has_name("item", Some("http://other.com")));
+        assert!(!element.has_name("item", None));
+        assert!(!element.has_name("other", Some("http://example.com")));
+    }
+    assert!(plain.has_name("item", None));
+    assert!(!plain.has_name("item", Some("http://example.com")));
+}
+
+#[test]
+fn set_text_content_replaces_every_child() {
+    let document =
+        Document::parse_string("<root>a<child>b</child><!--c--><![CDATA[d]]></root>")
+            .unwrap();
+    let root = document.root().unwrap();
+    let child = root.child_elements()[0].clone();
+    assert_eq!(root.text_content(), "abd");
+
+    root.set_text_content("new").unwrap();
+    assert_eq!(root.children().len(), 1);
+    assert_eq!(root.text_content(), "new");
+    assert!(
+        document
+            .write_string()
+            .unwrap()
+            .contains("<root>new</root>")
+    );
+    // The old child is detached, not destroyed.
+    assert!(!child.is_attached());
+    assert_eq!(child.text_content(), "b");
+
+    root.set_text_content("").unwrap();
+    assert!(root.children().is_empty());
+    assert_eq!(root.text_content(), "");
+}
+
+#[test]
+fn set_text_content_rejects_illegal_text_without_changing_the_element() {
+    let document = Document::parse_string("<root><child/></root>").unwrap();
+    let root = document.root().unwrap();
+
+    let error = root.set_text_content("bad \u{0} text").unwrap_err();
+    assert!(matches!(error, XmlError::InvalidText(..)), "{error:?}");
+    assert_eq!(root.child_element_count(), 1);
+}

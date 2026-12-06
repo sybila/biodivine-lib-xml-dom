@@ -123,6 +123,28 @@ impl PyElement {
             .map(|value| value.as_str().to_string()))
     }
 
+    /// The attributes whose local name is `local_name`, in any namespace, as `(QualifiedName,
+    /// value)` pairs: the one in no namespace first, then the others by namespace URI.
+    pub fn attributes_with_local_name(
+        &self,
+        local_name: &str,
+    ) -> Vec<(PyQualifiedName, String)> {
+        self.inner
+            .attributes_with_local_name(local_name)
+            .into_iter()
+            .map(|(name, value)| {
+                (PyQualifiedName::from(name), value.as_str().to_string())
+            })
+            .collect()
+    }
+
+    /// Whether this element's expanded name is `local_name` in `namespace_uri` (`None` for no
+    /// namespace), whatever its prefix.
+    #[pyo3(signature = (local_name, namespace_uri=None))]
+    pub fn has_name(&self, local_name: &str, namespace_uri: Option<&str>) -> bool {
+        self.inner.has_name(local_name, namespace_uri)
+    }
+
     /// Whether this element has an attribute with the given expanded name.
     pub fn has_attribute(&self, name: &PyQualifiedName) -> bool {
         self.inner.has_attribute(&name.inner)
@@ -277,6 +299,11 @@ impl PyElement {
         self.inner.parent().map(PyNode::from)
     }
 
+    /// The parent of this element as an element, or `None`.
+    pub fn parent_element(&self) -> Option<PyElement> {
+        self.inner.parent_element().map(PyElement::from)
+    }
+
     /// The children of this element in document order.
     pub fn children(&self) -> Vec<PyNode> {
         self.inner
@@ -293,6 +320,29 @@ impl PyElement {
             .into_iter()
             .map(PyElement::from)
             .collect()
+    }
+
+    /// The number of element children of this element.
+    pub fn child_element_count(&self) -> usize {
+        self.inner.child_element_count()
+    }
+
+    /// The element child at position `index` among the element children, or `None`.
+    pub fn child_element_at(&self, index: usize) -> Option<PyElement> {
+        self.inner.child_element_at(index).map(PyElement::from)
+    }
+
+    /// The text and CDATA content of this element's subtree, concatenated in document order.
+    pub fn text_content(&self) -> String {
+        self.inner.text_content()
+    }
+
+    /// Replaces all children of this element with one text node (none if `text` is empty).
+    ///
+    /// Raises:
+    ///     XmlSyntaxError: if `text` contains characters that are not legal in XML.
+    pub fn set_text_content(&self, text: &str) -> PyResult<()> {
+        self.inner.set_text_content(text).map_err(to_py_err)
     }
 
     /// Appends `child` as the last child of this element.

@@ -83,6 +83,11 @@ impl PyNode {
         self.inner.parent().map(PyNode::from)
     }
 
+    /// The parent of this node as an element, or `None` if it is detached or is the document root.
+    pub fn parent_element(&self) -> Option<PyElement> {
+        self.inner.parent_element().map(PyElement::from)
+    }
+
     /// Whether this node is a strict ancestor of `other`.
     pub fn is_ancestor_of(&self, other: &PyNode) -> bool {
         self.inner.is_ancestor_of(&other.inner)
@@ -104,6 +109,16 @@ impl PyNode {
             .into_iter()
             .map(PyElement::from)
             .collect()
+    }
+
+    /// The number of element children of this node (zero for non-elements).
+    pub fn child_element_count(&self) -> usize {
+        self.inner.child_element_count()
+    }
+
+    /// The element child at position `index` among the element children, or `None`.
+    pub fn child_element_at(&self, index: usize) -> Option<PyElement> {
+        self.inner.child_element_at(index).map(PyElement::from)
     }
 
     /// The first child of this node, if any.
@@ -138,6 +153,20 @@ impl PyNode {
             .into_iter()
             .map(PyNode::from)
             .collect()
+    }
+
+    /// The element descendants of this node in document order (depth first, iterative).
+    pub fn descendant_elements(&self) -> Vec<PyElement> {
+        self.inner
+            .descendant_elements()
+            .into_iter()
+            .map(PyElement::from)
+            .collect()
+    }
+
+    /// The text and CDATA content of this node and its descendants, concatenated in document order.
+    pub fn text_content(&self) -> String {
+        self.inner.text_content()
     }
 
     /// The content of this node as text, or `None` if it is not a text node.

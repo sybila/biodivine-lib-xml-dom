@@ -628,7 +628,9 @@ impl Arena {
             .parent
             .ok_or(XmlError::NodeHasNoParent(old))?;
         self.check_attachable(parent, new)?;
-        if self.is_ancestor(new, old) {
+        // As in `check_attachable`, a node with no children cannot be an ancestor of `old`,
+        // so the walk is only needed when `new` has children.
+        if !self.children(new).is_empty() && self.is_ancestor(new, old) {
             return Err(XmlError::CycleDetected);
         }
 
@@ -684,7 +686,11 @@ impl Arena {
         if self.root == Some(child) {
             return Err(XmlError::CannotAttachRoot);
         }
-        if self.is_ancestor(child, parent) {
+        // A node with no children cannot be an ancestor of `parent` (an ancestor has, by
+        // definition, a child on the path down to `parent`), and `parent == child` is handled
+        // above. Skipping the walk in this case is what keeps attaching the freshly created,
+        // still childless nodes of a parsed document linear instead of quadratic in the depth.
+        if !self.children(child).is_empty() && self.is_ancestor(child, parent) {
             return Err(XmlError::CycleDetected);
         }
         Ok(())
@@ -987,6 +993,42 @@ mod tests {
         assert_eq!(arena.children(a), &[b]);
         assert_eq!(arena.children(b), &[c]);
         assert!(arena.children(c).is_empty());
+    }
+
+    #[test]
+    fn attaching_an_ancestor_into_its_own_descendant_is_rejected() {
+        let mut arena = Arena::new();
+        let a = element(&mut arena, "a");
+        let b = element(&mut arena, "b");
+        let c = element(&mut arena, "c");
+        let d = element(&mut arena, "d");
+        arena.append(a, b).unwrap();
+        arena.append(b, c).unwrap();
+        arena.append(c, d).unwrap();
+
+        // Every ancestor on the chain has children, so the cycle check must walk the
+        // ancestors of the target instead of being skipped by the childless shortcut.
+        assert!(matches!(arena.append(d, a), Err(XmlError::CycleDetected)));
+        assert!(matches!(arena.append(d, b), Err(XmlError::CycleDetected)));
+        assert!(matches!(arena.append(c, a), Err(XmlError::CycleDetected)));
+        // Replacing a descendant by one of its ancestors is a cycle as well.
+        assert!(matches!(arena.replace(d, b), Err(XmlError::CycleDetected)));
+        assert!(matches!(arena.replace(d, a), Err(XmlError::CycleDetected)));
+
+        // The rejected operations left the chain untouched.
+        assert_eq!(arena.children(a), &[b]);
+        assert_eq!(arena.children(b), &[c]);
+        assert_eq!(arena.children(c), &[d]);
+        assert!(arena.children(d).is_empty());
+
+        // A childless node, by contrast, can never be an ancestor: attaching it (and
+        // replacing by it) succeeds without a cycle check being needed.
+        let leaf = element(&mut arena, "leaf");
+        arena.append(d, leaf).unwrap();
+        assert_eq!(arena.children(d), &[leaf]);
+        let replacement = element(&mut arena, "replacement");
+        arena.replace(leaf, replacement).unwrap();
+        assert_eq!(arena.children(d), &[replacement]);
     }
 
     #[test]

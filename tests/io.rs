@@ -977,6 +977,40 @@ fn a_deeply_nested_document_round_trips() {
     );
 }
 
+#[test]
+fn a_very_deeply_nested_document_parses() {
+    // Regression test for the quadratic parse time at great depth: attaching each freshly
+    // created (still childless) element used to walk all of its ancestors, so parsing this
+    // input took time proportional to the square of the depth. The parse itself must stay
+    // linear, and the resulting tree must have the expected shape.
+    const DEPTH: usize = 32_000;
+    let xml = format!("{}{}", "<a>".repeat(DEPTH), "</a>".repeat(DEPTH));
+
+    let document = Document::parse_bytes(xml.as_bytes()).unwrap();
+    let root = document.root().unwrap();
+    assert_eq!(root.descendants().len(), DEPTH - 1);
+
+    // Walk down the single chain iteratively to confirm the depth, and that the innermost
+    // element is a leaf.
+    let mut current = root;
+    for _ in 1..DEPTH {
+        let children = current.child_elements();
+        assert_eq!(children.len(), 1);
+        current = children.into_iter().next().unwrap();
+    }
+    assert!(current.child_elements().is_empty());
+
+    // The parsed document serializes back to the input, except that the innermost (empty)
+    // element is written as a self-closing tag.
+    let expected = format!(
+        "{}{}{}",
+        "<a>".repeat(DEPTH - 1),
+        "<a/>",
+        "</a>".repeat(DEPTH - 1)
+    );
+    assert_eq!(document.write_string().unwrap(), expected);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Rule anchors
 // ---------------------------------------------------------------------------------------------
